@@ -1,0 +1,20 @@
+apiVersion: 1
+
+# =============================================================================
+# Grafana Datasource Provisioning
+# =============================================================================
+# This file is automatically loaded by Grafana on startup.
+# It creates the Prometheus datasource so you do not need to configure it
+# manually in the Grafana UI on every fresh deployment.
+# =============================================================================
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy           # Grafana server proxies requests to Prometheus
+    url: http://prometheus:9090
+    isDefault: true         # pre-selected when creating panels
+    editable: true          # allow editing via Grafana UI
+    jsonData:
+      timeInterval: "15s"   # matches prometheus.yml scrape_interval
+      httpMethod: "POST"    # more efficient for large label sets

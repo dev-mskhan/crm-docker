@@ -1,4 +1,5 @@
-import { redisClient } from "../config/redis.js";
+import { Queue } from "bullmq";
+import { redisConnection } from "../config/redis.js";
 
 export type EmailJob = {
   type: string;
@@ -9,15 +10,19 @@ export type EmailJob = {
   password?: string;
 };
 
+const emailQueue = new Queue<EmailJob>("email_queue", {
+  connection: redisConnection,
+  defaultJobOptions: {
+    removeOnComplete: true,
+    removeOnFail: 100,
+  },
+});
+
 export const enqueueEmail = async (job: EmailJob): Promise<void> => {
-  await redisClient.rpush("email_queue", JSON.stringify(job));
+  await emailQueue.add(job.type, job, {
+    removeOnComplete: true,
+    removeOnFail: 100,
+  });
 };
 
-export const dequeueEmail = async (): Promise<EmailJob | null> => {
-  const res = await redisClient.blpop("email_queue", 0);
-  if (!res) return null;
-  const payload = Array.isArray(res) ? res[1] : res;
-  return JSON.parse(payload) as EmailJob;
-};
-
-export default { enqueueEmail, dequeueEmail };
+export default { enqueueEmail };

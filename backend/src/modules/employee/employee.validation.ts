@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Role } from "../auth/auth.types";
+import { Role } from "../auth/auth.types.js";
 
 export const inviteEmployeeSchema = z.object({
   name: z.string().min(2),

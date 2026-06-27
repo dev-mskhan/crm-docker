@@ -4,14 +4,19 @@ import { loginSchema, registerSchema } from "./auth.validation.js";
 import { ApiResponse } from "../../utils/ApiResponse.js";
 import { setAuthCookies, clearAuthCookies } from "../../utils/cookies.js";
 import { ApiError } from "../../utils/ApiError.js";
+import { setRefreshToken } from "../../config/redis.js";
 
 export const register: RequestHandler = async (req, res, next) => {
   try {
     const input = registerSchema.parse(req.body);
     const user = await AuthService.register(input);
 
-    // Do not auto-login: require email verification. Enqueued verification email will be sent.
-    res.status(201).json(new ApiResponse("Registration successful. Please verify your email.", { id: user.id, email: user.email }));
+    res.status(201).json(
+      new ApiResponse("Registration successful. Please verify your email.", {
+        id: user.id,
+        email: user.email,
+      }),
+    );
   } catch (error: unknown) {
     next(error);
   }
@@ -77,9 +82,9 @@ export const verifyEmail: RequestHandler = async (req, res, next) => {
     const { email, token } = req.body as { email?: string; token?: string };
     if (!email || !token) throw new ApiError(400, "Email and token required");
 
-    const user = await (await import("../user/user.model.js")).default.findOne({ email }).select(
-      "+verificationToken +verificationTokenExpires"
-    );
+    const user = await (await import("../user/user.model.js")).default
+      .findOne({ email })
+      .select("+verificationToken +verificationTokenExpires");
 
     if (!user) throw new ApiError(400, "Invalid token or email");
 
@@ -87,14 +92,27 @@ export const verifyEmail: RequestHandler = async (req, res, next) => {
       throw new ApiError(400, "Invalid verification token");
     }
 
-    if (!user.verificationTokenExpires || user.verificationTokenExpires < new Date()) {
+    if (
+      !user.verificationTokenExpires ||
+      user.verificationTokenExpires < new Date()
+    ) {
       throw new ApiError(400, "Verification token expired");
     }
 
     user.isVerified = true;
-    user.verificationToken = undefined;
-    user.verificationTokenExpires = undefined;
+    user.verificationToken = null;
+    user.verificationTokenExpires = null;
     await user.save();
+
+    const payload = {
+      id: user._id.toString(),
+      role: user.role,
+      tenantId: user.tenantId.toString(),
+    };
+    const accessToken = AuthService.createAccessToken(payload);
+    const refreshToken = AuthService.createRefreshToken(payload);
+    await setRefreshToken(user._id.toString(), refreshToken);
+    setAuthCookies(res, accessToken, refreshToken);
 
     res.json(new ApiResponse("Email verified", { verified: true }));
   } catch (error: unknown) {

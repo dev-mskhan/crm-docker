@@ -1,0 +1,50 @@
+# =============================================================================
+# Prometheus Scrape Configuration
+# =============================================================================
+# Prometheus pulls (scrapes) metrics from each target every 15 seconds.
+# Each target exposes a /metrics endpoint in the Prometheus text format.
+# =============================================================================
+
+global:
+  scrape_interval: 15s       # pull metrics from every target every 15 seconds
+  evaluation_interval: 15s   # evaluate alerting rules every 15 seconds
+  scrape_timeout: 10s        # abort a scrape if it takes longer than 10 seconds
+
+  # Labels added to every time series and alert from this Prometheus instance
+  external_labels:
+    project: "crm-saas"
+    environment: "production"
+
+scrape_configs:
+
+  # ── Backend — custom application metrics ─────────────────────────────────────
+  # Scrapes the /api/metrics endpoint provided by prom-client.
+  # Includes: http_requests_total, http_request_duration_seconds,
+  # and all default Node.js metrics (heap, GC, event loop lag, etc.)
+  - job_name: "crm-backend"
+    static_configs:
+      - targets: ["backend:5000"]
+        labels:
+          service: "backend"
+    metrics_path: /api/metrics
+    scrape_interval: 15s
+
+  # ── cAdvisor — Docker container metrics ───────────────────────────────────────
+  # Collects per-container CPU, memory, network I/O, filesystem usage.
+  # No path override needed — cAdvisor exposes /metrics by default.
+  - job_name: "cadvisor"
+    static_configs:
+      - targets: ["cadvisor:8080"]
+        labels:
+          service: "cadvisor"
+    scrape_interval: 15s
+
+  # ── Node Exporter — host machine metrics ──────────────────────────────────────
+  # Collects host CPU, memory, disk, network, load average, file descriptors.
+  # These are the machine-level metrics; cAdvisor is container-level.
+  - job_name: "node-exporter"
+    static_configs:
+      - targets: ["node-exporter:9100"]
+        labels:
+          service: "node-exporter"
+    scrape_interval: 15s

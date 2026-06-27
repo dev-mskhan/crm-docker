@@ -1,0 +1,357 @@
+version: "3.9"
+
+# =============================================================================
+# CRM SaaS — Docker Swarm Stack  (Phase 5)
+#
+# Prerequisites — run once before deploying:
+#   1. docker swarm init
+#   2. bash scripts/create-secrets.sh          (creates 9 secrets)
+#   3. docker config create nginx_conf   ./nginx/nginx.conf
+#   4. docker config create mongo_init   ./mongo-init/init.js
+#
+# Deploy:
+#   docker stack deploy -c docker-stack.yml crm
+#
+# Tear down (keeps volumes):
+#   docker stack rm crm
+#
+# Tear down + wipe volumes:
+#   docker stack rm crm && docker volume rm crm-mongodb-data crm-redis-data
+# =============================================================================
+
+# ── Networks ─────────────────────────────────────────────────────────────────
+#
+# crm-public-net  — internet-facing tier
+#   nginx, frontend, backend can reach each other here.
+#   attachable: true lets a debug container join for troubleshooting.
+#
+# crm-private-net — database tier  (internal: true)
+#   backend, mongodb, redis only.
+#   internal: true = Docker blocks any route to the outside world.
+#   nginx and frontend have NO interface on this network — they cannot
+#   even attempt a TCP connection to mongodb:27017 or redis:6379.
+#
+# Only the backend sits on BOTH networks, acting as the controlled
+# bridge between the public and private tiers.
+#
+#   Internet → nginx ──► crm-public-net ──► frontend
+#                                    │
+#                                 backend
+#                                    │
+#                          crm-private-net (internal)
+#                            │           │
+#                         mongodb      redis
+#
+networks:
+  crm-public-net:
+    driver: overlay
+    attachable: true
+
+  crm-private-net:
+    driver: overlay
+    internal: true # no egress to the internet; only inter-container traffic
+
+# ── Named volumes ───────────────────────────────────────────────────────────
+# name: pins the exact volume name on disk.
+# Without name:, Swarm prefixes the stack name and creates
+# "crm_crm-mongodb-data" instead of "crm-mongodb-data".
+# With name: set, the volume name is stable across any stack name.
+#
+# These volumes survive docker stack rm and are only deleted by:
+#   docker volume rm crm-mongodb-data crm-redis-data
+volumes:
+  crm-mongodb-data:
+    name: crm-mongodb-data
+    driver: local
+  crm-redis-data:
+    name: crm-redis-data
+    driver: local
+
+# ── Docker configs ────────────────────────────────────────────────────────────
+# Non-sensitive configuration files stored in the Swarm Raft log (unencrypted).
+# Created before deploy: docker config create nginx_conf ./nginx/nginx.conf
+#                        docker config create mongo_init  ./mongo-init/init.js
+configs:
+  nginx_conf:
+    external: true
+  mongo_init:
+    external: true
+
+# ── Docker secrets ────────────────────────────────────────────────────────────
+# Sensitive values stored encrypted in the Swarm Raft log (AES-256-GCM).
+# Created before deploy: bash scripts/create-secrets.sh
+# All are external = already exist in the Swarm, this file just references them.
+secrets:
+  mongo_root_user:
+    external: true
+  mongo_root_password:
+    external: true
+  mongo_app_user:
+    external: true
+  mongo_app_password:
+    external: true
+  mongo_db_name:
+    external: true
+  redis_password:
+    external: true
+  access_token_secret:
+    external: true
+  refresh_token_secret:
+    external: true
+  cookie_secret:
+    external: true
+
+# =============================================================================
+services:
+  # =============================================================================
+
+  # ── MongoDB ─────────────────────────────────────────────────────────────────
+  # 1 replica: stateful databases must not be scaled horizontally without a
+  # replica set / sharding setup. A single Swarm task is appropriate here.
+  #
+  # Entrypoint trick: bash reads the three app-user secrets into env vars,
+  # then execs the original docker-entrypoint.sh so the init.js script sees
+  # MONGO_APP_USER, MONGO_APP_PASSWORD, MONGO_DB_NAME via process.env.
+  # Root credentials use the _FILE suffix that the official image supports.
+  mongodb:
+    image: mongo:7
+    entrypoint:
+      - bash
+      - -c
+      - >-
+        export MONGO_APP_USER="$(cat /run/secrets/mongo_app_user)"
+        && export MONGO_APP_PASSWORD="$(cat /run/secrets/mongo_app_password)"
+        && export MONGO_DB_NAME="$(cat /run/secrets/mongo_db_name)"
+        && exec docker-entrypoint.sh mongod
+    environment:
+      # mongo:7 official image reads root credentials from these files
+      MONGO_INITDB_ROOT_USERNAME_FILE: /run/secrets/mongo_root_user
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/mongo_root_password
+      MONGO_INITDB_DATABASE: crm_db
+    volumes:
+      - crm-mongodb-data:/data/db
+    configs:
+      - source: mongo_init
+        target: /docker-entrypoint-initdb.d/init.js
+        mode: 0444
+    secrets:
+      - mongo_root_user
+      - mongo_root_password
+      - mongo_app_user
+      - mongo_app_password
+      - mongo_db_name
+    networks:
+      - crm-private-net # database tier only — nginx/frontend cannot reach this
+    healthcheck:
+      test:
+        ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 3
+        window: 120s
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+        failure_action: rollback
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+        reservations:
+          cpus: "0.1"
+          memory: 256M
+
+  # ── Redis ────────────────────────────────────────────────────────────────────
+  # 1 replica: like MongoDB, Redis is stateful. Clustering requires Redis
+  # Sentinel or Redis Cluster configuration beyond this stack.
+  #
+  # Command trick: sh -c reads the password secret at container start and
+  # passes it to redis-server. The health check does the same for redis-cli.
+  redis:
+    image: redis:7-alpine
+    command:
+      - sh
+      - -c
+      - >-
+        redis-server
+        --requirepass "$(cat /run/secrets/redis_password)"
+        --maxmemory 256mb
+        --maxmemory-policy allkeys-lru
+        --appendonly yes
+    volumes:
+      - crm-redis-data:/data
+    secrets:
+      - redis_password
+    networks:
+      - crm-private-net # database tier only — nginx/frontend cannot reach this
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "redis-cli -a $(cat /run/secrets/redis_password) ping"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+        window: 60s
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+        failure_action: rollback
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+        reservations:
+          cpus: "0.05"
+          memory: 64M
+
+  # ── Backend ──────────────────────────────────────────────────────────────────
+  # 2 replicas: Swarm load-balances across both tasks via its built-in VIP
+  # (Virtual IP) routing mesh. readSecret() in env.ts reads all passwords
+  # from /run/secrets/ — no secrets ever appear in environment variables.
+  #
+  # Non-sensitive config (user/db name, expiry, origin) stays in environment.
+  # Sensitive config (passwords, JWT secrets) comes from mounted secrets.
+  backend:
+    image: crm-docker-backend
+    environment:
+      NODE_ENV: production
+      PORT: "5000"
+      # Non-sensitive identifiers — safe in environment
+      MONGO_APP_USER: crm_user
+      MONGO_DB_NAME: crm_db
+      ACCESS_TOKEN_EXPIRES_IN: 15m
+      REFRESH_TOKEN_EXPIRES_IN: 7d
+      CLIENT_ORIGIN: http://localhost
+    secrets:
+      # Sensitive values — readSecret() in env.ts reads these from /run/secrets/
+      - mongo_app_password
+      - redis_password
+      - access_token_secret
+      - refresh_token_secret
+      - cookie_secret
+    networks:
+      - crm-public-net # talks to nginx and frontend
+      - crm-private-net # talks to mongodb and redis
+    # backend is the ONLY service on both networks — it is the controlled
+    # gateway between the public and private tiers.
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:5000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    deploy:
+      replicas: 2
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 3
+        window: 120s
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+        failure_action: rollback
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+        reservations:
+          cpus: "0.1"
+          memory: 128M
+
+  # ── Frontend ─────────────────────────────────────────────────────────────────
+  # 3 replicas: the frontend is stateless (serves pre-built static files).
+  # More replicas = more capacity to serve concurrent user requests and
+  # survive node failures without downtime.
+  frontend:
+    image: crm-docker-frontend
+    networks:
+      - crm-public-net # public tier only — no path to mongodb or redis
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      replicas: 3
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+        window: 60s
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+        failure_action: rollback
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+        reservations:
+          cpus: "0.05"
+          memory: 32M
+
+  # ── Nginx ─────────────────────────────────────────────────────────────────────
+  # 2 replicas: the reverse proxy is stateless, so it can safely be scaled.
+  # Swarm's routing mesh ensures port 80 on ANY node reaches a healthy nginx
+  # task — even if nginx is only running on one of three nodes.
+  #
+  # nginx.conf is mounted via Docker config (not a bind mount) so it works
+  # correctly in multi-node Swarm without needing files on every node.
+  nginx:
+    image: nginx:alpine
+    ports:
+      - target: 80
+        published: 80
+        protocol: tcp
+        mode: ingress # Swarm routing mesh: port 80 reachable on every node
+    configs:
+      - source: nginx_conf
+        target: /etc/nginx/nginx.conf
+        mode: 0444
+    networks:
+      - crm-public-net # public tier only — no path to mongodb or redis
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    deploy:
+      replicas: 2
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+        window: 60s
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+        failure_action: rollback
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+        reservations:
+          cpus: "0.05"
+          memory: 16M

@@ -7,7 +7,7 @@ import AppLayout from "../components/layout/AppLayout";
 import ProtectedRoute from "../components/layout/ProtectedRoute";
 import LoginPage from "../pages/auth/LoginPage";
 import RegisterPage from "../pages/auth/RegisterPage";
-+import VerifyEmailPage from "../pages/auth/VerifyEmailPage";
+import VerifyEmailPage from "../pages/auth/VerifyEmailPage";
 import DashboardPage from "../pages/dashboard/DashboardPage";
 import CustomersPage from "../pages/customers/CustomersPage";
 import TasksPage from "../pages/tasks/TasksPage";
@@ -40,7 +40,9 @@ function AppRoutes() {
       <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center px-4">
         <div className="rounded-3xl border border-slate-800 bg-slate-900/95 p-10 text-center shadow-2xl shadow-slate-950/20">
           <p className="text-lg font-semibold">Loading workspace…</p>
-          <p className="mt-2 text-slate-400">Checking your session and restoring state.</p>
+          <p className="mt-2 text-slate-400">
+            Checking your session and restoring state.
+          </p>
         </div>
       </div>
     );

@@ -7,9 +7,12 @@ import mongoose from "mongoose";
 class EmployeeService {
   public async inviteEmployee(
     tenantId: string,
-    data: { name: string; email: string; role: Role }
+    data: { name: string; email: string; role: Role },
   ): Promise<{ id: string; name: string; email: string; role: Role }> {
-    const existing = await UserModel.findOne({ email: data.email, tenantId }).exec();
+    const existing = await UserModel.findOne({
+      email: data.email,
+      tenantId,
+    }).exec();
     if (existing) {
       throw new ApiError(400, "Employee email already exists");
     }
@@ -38,18 +41,26 @@ class EmployeeService {
       console.error("Failed to enqueue invite email", err);
     }
 
-    return { id: user._id.toString(), name: user.name, email: user.email, role: user.role };
+    return {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    };
   }
 
   public async listEmployees(tenantId?: string) {
-    return UserModel.find({ tenantId }).select("-password").lean().exec();
+    return UserModel.find(tenantId ? { tenantId } : {})
+      .select("-password")
+      .lean()
+      .exec();
   }
 
   public async changeEmployeeRole(id: string, role: Role, tenantId?: string) {
     const user = await UserModel.findOneAndUpdate(
-      { _id: id, tenantId },
+      tenantId ? { _id: id, tenantId } : { _id: id },
       { role },
-      { new: true, runValidators: true }
+      { new: true, runValidators: true },
     )
       .select("-password")
       .lean()

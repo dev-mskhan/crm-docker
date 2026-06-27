@@ -1,19 +1,36 @@
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import jwt from "jsonwebtoken";
+import jwt, { type SignOptions } from "jsonwebtoken";
 import TenantService from "../tenant/tenant.service.js";
 import UserModel from "../user/user.model.js";
-import type { AuthLoginInput, AuthRegisterInput, AuthResponse, TokenPayload } from "./auth.types.js";
+import type {
+  AuthLoginInput,
+  AuthRegisterInput,
+  AuthResponse,
+  TokenPayload,
+} from "./auth.types.js";
 import { Role } from "./auth.types.js";
 import { env } from "../../config/env.js";
-import { deleteRefreshToken, getRefreshToken, setRefreshToken } from "../../config/redis.js";
+import {
+  deleteRefreshToken,
+  getRefreshToken,
+  setRefreshToken,
+} from "../../config/redis.js";
 import { ApiError } from "../../utils/ApiError.js";
 
 class AuthService {
   public async register(input: AuthRegisterInput): Promise<AuthResponse> {
-    const tenant = await TenantService.createTenant(input.tenantName, input.tenantSlug);
+    const tenantSlug =
+      input.tenantSlug || input.tenantName.toLowerCase().replace(/\s+/g, "-");
+    const tenant = await TenantService.createTenant(
+      input.tenantName,
+      tenantSlug,
+    );
 
-    const existingUser = await UserModel.findOne({ email: input.email, tenantId: tenant._id }).exec();
+    const existingUser = await UserModel.findOne({
+      email: input.email,
+      tenantId: tenant._id,
+    }).exec();
     if (existingUser) {
       throw new ApiError(400, "Email already in use");
     }
@@ -26,7 +43,7 @@ class AuthService {
       name: input.name,
       email: input.email,
       password: input.password,
-      role: Role.SUPER_ADMIN,
+      role: Role.COMPANY_ADMIN,
       isVerified: false,
       verificationToken,
       verificationTokenExpires,
@@ -57,8 +74,14 @@ class AuthService {
     };
   }
 
-  public async login(input: AuthLoginInput): Promise<{ user: AuthResponse; accessToken: string; refreshToken: string }> {
-    const user = await UserModel.findOne({ email: input.email }).select("+password").exec();
+  public async login(input: AuthLoginInput): Promise<{
+    user: AuthResponse;
+    accessToken: string;
+    refreshToken: string;
+  }> {
+    const user = await UserModel.findOne({ email: input.email })
+      .select("+password")
+      .exec();
 
     if (!user) {
       throw new ApiError(401, "Invalid credentials");
@@ -99,16 +122,18 @@ class AuthService {
   public createAccessToken(payload: TokenPayload): string {
     return jwt.sign(payload, env.ACCESS_TOKEN_SECRET, {
       expiresIn: env.ACCESS_TOKEN_EXPIRES_IN,
-    });
+    } as SignOptions);
   }
 
   public createRefreshToken(payload: TokenPayload): string {
     return jwt.sign(payload, env.REFRESH_TOKEN_SECRET, {
       expiresIn: env.REFRESH_TOKEN_EXPIRES_IN,
-    });
+    } as SignOptions);
   }
 
-  public async refresh(token: string): Promise<{ accessToken: string; refreshToken: string }> {
+  public async refresh(
+    token: string,
+  ): Promise<{ accessToken: string; refreshToken: string }> {
     let payload: TokenPayload;
 
     try {

@@ -2,7 +2,6 @@ import http from "http";
 import app from "./app.js";
 import { env } from "./config/env.js";
 import connectDb from "./config/db.js";
-import { redisClient } from "./config/redis.js";
 import { initializeSocket } from "./sockets/socket.js";
 import logger from "./utils/logger.js";
 

@@ -14,7 +14,7 @@ export interface TokenPayload {
 
 export interface AuthRegisterInput {
   tenantName: string;
-  tenantSlug: string;
+  tenantSlug?: string;
   name: string;
   email: string;
   password: string;

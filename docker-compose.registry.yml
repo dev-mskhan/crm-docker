@@ -1,0 +1,63 @@
+version: "3.9"
+
+# =============================================================================
+# Phase 4 — Private Docker Registry
+#
+# Start:   docker compose -f docker-compose.registry.yml up -d
+# Stop:    docker compose -f docker-compose.registry.yml down
+# Destroy: docker compose -f docker-compose.registry.yml down -v
+#
+# Before starting, generate credentials:
+#   mkdir -p registry/auth
+#   docker run --rm httpd:alpine htpasswd -Bbn admin admin123 > registry/auth/htpasswd
+#
+# Login after start:
+#   docker login localhost:5001
+# =============================================================================
+
+volumes:
+  crm-registry-data:
+    name: crm-registry-data
+
+services:
+  registry:
+    image: registry:2
+    container_name: crm-private-registry
+    restart: unless-stopped
+
+    ports:
+      - "5001:5000"       # host:5001 → container:5000 (avoids conflict with macOS AirPlay on 5000)
+
+    environment:
+      # ── Authentication ──────────────────────────────────────────────────────
+      REGISTRY_AUTH: htpasswd
+      REGISTRY_AUTH_HTPASSWD_REALM: "CRM Private Registry"
+      REGISTRY_AUTH_HTPASSWD_PATH: /auth/htpasswd
+
+      # ── Storage ─────────────────────────────────────────────────────────────
+      REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY: /var/lib/registry
+
+      # Allow deletion of images and tags via the API
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+
+      # ── Logging ─────────────────────────────────────────────────────────────
+      REGISTRY_LOG_LEVEL: warn
+      REGISTRY_LOG_FORMATTER: text
+
+    volumes:
+      # Persist image layers across container restarts
+      - crm-registry-data:/var/lib/registry
+
+      # htpasswd credentials file (read-only inside the container)
+      # Generate with: docker run --rm httpd:alpine htpasswd -Bbn admin admin123 > registry/auth/htpasswd
+      - ./registry/auth:/auth:ro
+
+    healthcheck:
+      # nc (netcat) checks that port 5000 is open and accepting connections.
+      # We do not hit /v2/ because that requires credentials and would
+      # return 401, causing the health check to fail incorrectly.
+      test: ["CMD-SHELL", "nc -zw3 localhost 5000 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
